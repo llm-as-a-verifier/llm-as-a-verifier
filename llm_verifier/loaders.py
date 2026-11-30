@@ -314,8 +314,15 @@ def load_med(data, root):
     return tasks, len(run_names)
 
 
+def load_harvey(data, root):
+    """Harvey LAB legal-agent traces (see llm_verifier/harvey_lab.py)."""
+    from .harvey_lab import load_harvey as _load
+    return _load(data, root)
+
+
 LOADERS = {
     "terminal": load_terminal,
     "swe": load_swe,
     "med": load_med,
+    "harvey": load_harvey,
 }

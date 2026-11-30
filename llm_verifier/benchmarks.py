@@ -85,3 +85,26 @@ BENCHMARKS = {
         },
     ),
 }
+
+# Harvey LAB (legal work product; 100 tasks x 3 attempts per agent model,
+# graded all-pass on a per-task rubric). One benchmark per agent model, all
+# verified by deepseek-flash with the same criteria. (The Paralax trace export
+# also holds Gemini 3.7 Flash runs, which are not part of this benchmark.)
+HARVEY_LAB_MODELS = {
+    "deepseek-v4-flash": "DeepSeek V4 Flash",
+    "glm-5-3": "GLM 5.3",
+    "gemini-3-8-flash": "Gemini 3.8 Flash",
+}
+
+for _model, _label in HARVEY_LAB_MODELS.items():
+    BENCHMARKS[f"harvey_lab_{_model}"] = Benchmark(
+        name=f"HARVEY LAB  ({_label}, x3, verified by deepseek-flash)",
+        loader="harvey",
+        prompts="harvey_lab",
+        criteria=["responsiveness", "accuracy", "thoroughness"],
+        cache=f"cache/cache_harvey_lab_{_model}.json",
+        results=f"results/harvey_lab_{_model}.txt",
+        data={"traces_dir": "data/harvey_lab_trajs", "model": _model},
+        n_evaluations=2,
+        pivots=1,
+    )
