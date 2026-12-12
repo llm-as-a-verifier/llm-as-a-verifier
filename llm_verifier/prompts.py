@@ -22,6 +22,7 @@ score-cache key) is slugged from the name, or pinned explicitly with
 
 import os
 import re
+from collections.abc import Mapping
 
 # Optional trailing `{#id}` anchor on a criterion heading (Markdown-style).
 _CRIT_ID = re.compile(r"^(.*?)\s*\{#([A-Za-z0-9_-]+)\}\s*$")
@@ -176,16 +177,16 @@ def normalize_criteria(criteria):
     ``{"id", "name", "description"}`` dicts.
 
     Accepts:
-      - a dict mapping name -> description
+      - a mapping from name to description
         (``{"Root cause": "Did the agent fix the real cause?"}``)
       - a list of strings, each used as both name and description
-      - a list of dicts with at least ``description``; missing ``id`` /
+      - a list of mappings with at least ``description``; missing ``id`` /
         ``name`` are derived (id is slugged from the name)
 
     Bundled benchmark names and criteria-file paths are strings and are
     handled by :func:`load_prompts`, not here.
     """
-    if isinstance(criteria, dict):
+    if isinstance(criteria, Mapping):
         criteria = [{"name": name, "description": desc}
                     for name, desc in criteria.items()]
 
@@ -193,13 +194,13 @@ def normalize_criteria(criteria):
     for i, raw in enumerate(criteria):
         if isinstance(raw, str):
             cid, name, desc = "", raw, raw
-        elif isinstance(raw, dict):
+        elif isinstance(raw, Mapping):
             cid = str(raw.get("id") or "")
             name = str(raw.get("name") or "")
             desc = str(raw.get("description") or "")
         else:
             raise TypeError(
-                f"criteria[{i}] must be a str or dict, got {type(raw).__name__}")
+                f"criteria[{i}] must be a str or mapping, got {type(raw).__name__}")
         if not desc:
             raise ValueError(f"criteria[{i}] is missing a 'description'")
         name = name or cid or _slug(desc)
