@@ -170,8 +170,8 @@ def select(
         trajectory and ``.ranking`` orders all trajectories best-first.
 
     Raises:
-        MissingAPIKeyError: no credentials and no `client` given (only when
-            uncached comparisons actually need scoring).
+        MissingAPIKeyError: no credentials and no `client` given when
+            scoring or resolving the default model for cached comparisons.
     """
     note, crits = _resolve_criteria(criteria, ground_truth_note)
     criteria_ids = [c["id"] for c in crits]

@@ -829,6 +829,7 @@ def pair_fingerprint(problem, trace_a, trace_b, crit, ground_truth_note,
     """Short fingerprint of the inputs that determine one comparison's
     prompt and the model answering it."""
     fields = [
+        "resolved-model-v1",
         _digest(problem or "", memo),
         _digest(trace_a or "", memo),
         _digest(trace_b or "", memo),
@@ -900,10 +901,10 @@ def score_directed_pairs(lazy_client, tasks, needed_pairs, criteria,
 
     Cache entries are bound to their content (see `pair_fingerprint`): an
     entry is reused only when the problem, both traces, the criterion text,
-    the ground-truth note, the model and the images all match the comparison
-    being scored. Entries for content that has since changed — and entries
-    written before content binding — are left untouched on disk and
-    re-scored."""
+    the ground-truth note, the resolved model and the images all match.
+    Resolving the default model requires a configured client, even for a
+    fully cached run. A non-default named model can be replayed offline.
+    Entries for changed content and legacy entries are kept and re-scored."""
     if on_error not in ("tie", "raise"):
         raise ValueError(f"on_error must be 'tie' or 'raise', got {on_error!r}")
 
@@ -914,6 +915,7 @@ def score_directed_pairs(lazy_client, tasks, needed_pairs, criteria,
 
     digests = {}
     image_inputs = {}
+    resolved_model = None
 
     def images_for(trial):
         # Pin mutable paths/URLs once, so the fingerprint and scorer see the
@@ -927,33 +929,44 @@ def score_directed_pairs(lazy_client, tasks, needed_pairs, criteria,
         return image_inputs[key]
 
     def fingerprint(trials, a, b, crit):
+        nonlocal resolved_model
+        images = images_for(trials[a])
+        if resolved_model is None:
+            resolved_model = (resolve_model(lazy_client.get(), model)
+                              if model == DEFAULT_MODEL else model)
         return pair_fingerprint(
             trials[a]["problem"], trials[a]["trace"], trials[b]["trace"],
-            crit, ground_truth_note, model, images_for(trials[a]), digests)
+            crit, ground_truth_note, resolved_model, images, digests)
 
-    # Disk keys carry the fingerprint; `directed_reward` looks entries up by
-    # position. Translate the entries whose content matches what this call is
-    # scoring — including pairs outside `needed_pairs`, since a later phase
-    # aggregates over the pairs an earlier one scored.
+    # Preserve earlier-phase scores without enumerating every possible pair.
     results = {}
-    if disk:  # nothing on disk, nothing to translate
-        for task_name, trials in tasks.items():
-            for a in range(len(trials)):
-                for b in range(len(trials)):
-                    if a == b:
-                        continue
-                    for crit in criteria:
-                        try:
-                            fp = fingerprint(trials, a, b, crit)
-                        except Exception:
-                            # Never replay unverifiable entries; requested
-                            # comparisons apply the error policy below.
-                            continue
-                        for rep in range(n_reps):
-                            key = cache_key(crit["id"], task_name, a, b, rep)
-                            entry = disk.get(disk_cache_key(key, fp))
-                            if entry is not None:
-                                results[key] = entry
+    prefixes = {f"{crit['id']}|{task_name}": (trials, crit)
+                for task_name, trials in tasks.items() for crit in criteria}
+    fingerprints = {}
+    for disk_key, entry in disk.items():
+        try:
+            prefix, pair, rep, stored_fp = disk_key.rsplit("|", 3)
+            a, b = map(int, pair.split(","))
+            rep = int(rep)
+            trials, crit = prefixes[prefix]
+            if (not 0 <= a < len(trials) or not 0 <= b < len(trials)
+                    or a == b or not 0 <= rep < n_reps):
+                continue
+            key = f"{prefix}|{a},{b}|{rep}"
+            if disk_key != disk_cache_key(key, stored_fp):
+                continue
+            pair_key = (prefix, a, b)
+            if pair_key not in fingerprints:
+                fingerprints[pair_key] = fingerprint(trials, a, b, crit)
+            if fingerprints[pair_key] == stored_fp:
+                results[key] = entry
+        except MissingAPIKeyError:
+            raise
+        except (KeyError, TypeError, ValueError):
+            continue
+        except Exception:
+            # Requested comparisons apply the error policy below.
+            continue
 
     log = print if progress else (lambda *a, **kw: None)
     errors = 0
@@ -964,6 +977,8 @@ def score_directed_pairs(lazy_client, tasks, needed_pairs, criteria,
             for crit in criteria:
                 try:
                     fp = fingerprint(trials, a, b, crit)
+                except MissingAPIKeyError:
+                    raise
                 except Exception as e:
                     if on_error == "raise":
                         raise
@@ -1034,7 +1049,7 @@ def score_directed_pairs(lazy_client, tasks, needed_pairs, criteria,
         with ThreadPoolExecutor(max_workers=max_workers) as executor:
             futures = {
                 executor.submit(score_pair_criterion, client, prob, ta, tb,
-                                crit, ground_truth_note, model, images):
+                                crit, ground_truth_note, resolved_model, images):
                     (key, dk, swap)
                 for key, dk, prob, ta, tb, crit, images, swap, _ in phase_jobs
             }
