@@ -825,11 +825,11 @@ def _images_digest(images, memo=None):
 
 
 def pair_fingerprint(problem, trace_a, trace_b, crit, ground_truth_note,
-                     model, images=None, memo=None):
-    """Short fingerprint of the inputs that determine one comparison's
-    prompt and the model answering it."""
+                     model, images=None, memo=None, backend=""):
+    """Short fingerprint of the inputs and backend for one comparison."""
     fields = [
-        "resolved-model-v1",
+        "backend-model-v2",
+        _digest(backend, memo),
         _digest(problem or "", memo),
         _digest(trace_a or "", memo),
         _digest(trace_b or "", memo),
@@ -864,10 +864,10 @@ def directed_reward(scores, task_name, a, b, criteria_ids, n_reps):
 
 
 class LazyClient:
-    """Create the verifier client on first use, so reproducing a fully
-    cached run never needs an API key."""
+    """Create the verifier client only when its identity or scoring needs it."""
 
     def __init__(self):
+        self._cache_nonce = os.urandom(16).hex()
         self._client = None
 
     def get(self):
@@ -899,11 +899,12 @@ def score_directed_pairs(lazy_client, tasks, needed_pairs, criteria,
     (failures are never written to the cache), ``"raise"`` re-raises the
     first failure. Returns the merged scores dict.
 
-    Cache entries are bound to their content (see `pair_fingerprint`): an
-    entry is reused only when the problem, both traces, the criterion text,
-    the ground-truth note, the resolved model and the images all match.
-    Resolving the default model requires a configured client, even for a
-    fully cached run. A non-default named model can be replayed offline.
+    Cache entries are bound to their content, resolved model and backend.
+    OpenAI-compatible clients with a base URL can share persistent scores.
+    Clients without an identifiable endpoint, including Gemini, are isolated
+    to this LazyClient. Without a client, cached scores can only be replayed
+    with a non-default model and OPENAI_BASE_URL.
+    The default model must be resolved with a client.
     Entries for changed content and legacy entries are kept and re-scored."""
     if on_error not in ("tie", "raise"):
         raise ValueError(f"on_error must be 'tie' or 'raise', got {on_error!r}")
@@ -916,6 +917,7 @@ def score_directed_pairs(lazy_client, tasks, needed_pairs, criteria,
     digests = {}
     image_inputs = {}
     resolved_model = None
+    backend = None
 
     def images_for(trial):
         # Pin mutable paths/URLs once, so the fingerprint and scorer see the
@@ -929,14 +931,31 @@ def score_directed_pairs(lazy_client, tasks, needed_pairs, criteria,
         return image_inputs[key]
 
     def fingerprint(trials, a, b, crit):
-        nonlocal resolved_model
+        nonlocal resolved_model, backend
         images = images_for(trials[a])
-        if resolved_model is None:
-            resolved_model = (resolve_model(lazy_client.get(), model)
+        if backend is None:
+            client = lazy_client._client
+            base_url = None
+            if client is None and model != DEFAULT_MODEL:
+                load_dotenv()
+                base_url = os.environ.get("OPENAI_BASE_URL")
+            if client is None and not base_url:
+                client = lazy_client.get()
+            if client is not None and _is_openai_client(client):
+                base_url = getattr(client, "base_url", None)
+            if base_url:
+                deepseek = (getattr(client, "_llm_verifier_deepseek", False)
+                            if client is not None else
+                            "api.deepseek.com" in base_url)
+                scope = f"openai:{bool(deepseek)}:{str(base_url).rstrip('/')}"
+            else:
+                scope = f"unknown:{lazy_client._cache_nonce}"
+            resolved_model = (resolve_model(client, model)
                               if model == DEFAULT_MODEL else model)
+            backend = scope
         return pair_fingerprint(
             trials[a]["problem"], trials[a]["trace"], trials[b]["trace"],
-            crit, ground_truth_note, resolved_model, images, digests)
+            crit, ground_truth_note, resolved_model, images, digests, backend)
 
     # Preserve earlier-phase scores without enumerating every possible pair.
     results = {}

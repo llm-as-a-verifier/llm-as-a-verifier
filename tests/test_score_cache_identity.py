@@ -5,6 +5,7 @@ The scorer is stubbed, so these exercise `score_directed_pairs`' cache
 bookkeeping (which entry is reused, which is re-scored) without any API."""
 
 import json
+from types import SimpleNamespace
 
 import pytest
 
@@ -40,7 +41,7 @@ def scorer(monkeypatch):
 def _score(tmp_path, tasks, scorer_model="model-x", note=NOTE,
            criterion=CRITERION, cache_name="cache.json"):
     lazy = fgr.LazyClient()
-    lazy._client = object()  # the stubbed scorer never uses it
+    lazy._client = SimpleNamespace(chat=object(), base_url="https://test.invalid/v1")
     return fgr.score_directed_pairs(
         lazy, tasks, {"task": [(0, 1)]}, [criterion], note,
         n_reps=1, max_workers=1, cache_file=str(tmp_path / cache_name),
