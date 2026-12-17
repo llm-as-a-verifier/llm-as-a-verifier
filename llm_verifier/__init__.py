@@ -15,6 +15,15 @@ from dataclasses import dataclass, field
 from typing import Any, Mapping, Optional, Sequence, Tuple, Union
 
 from llm_verifier import pivot_tournament as ppt
+from llm_verifier.calibration import (
+    IsotonicCalibrator,
+    PlattCalibrator,
+    TemperatureScaler,
+    _noisy_or,
+    apply_calibrator,
+    compute_calibration_metrics,
+    score_uncertainty,
+)
 from llm_verifier.fine_grained_reward import (
     DEFAULT_MODEL,
     GRANULARITY,
@@ -22,6 +31,7 @@ from llm_verifier.fine_grained_reward import (
     LazyClient,
     MissingAPIKeyError,
     TokenUsage,
+    cache_key,
     create_client,
     default_max_workers,
     directed_reward,
@@ -51,6 +61,11 @@ __all__ = [
     "TokenUsage",
     "token_usage",
     "format_usage",
+    "TemperatureScaler",
+    "PlattCalibrator",
+    "IsotonicCalibrator",
+    "compute_calibration_metrics",
+    "score_uncertainty",
 ]
 
 # A criteria argument: bundled benchmark name or criteria-file path (str),
@@ -73,6 +88,11 @@ class VerifierResult:
         scores: per-trajectory mean preference (w_i / c_i) from the tournament.
         n_comparisons: number of directed verifier comparisons that were run.
         criteria: the criterion ids used for scoring.
+        uncertainty: optional uncertainty breakdown dict from
+            `score_uncertainty` (`uncertainty`, `entropy`, `repeat_std`,
+            `margin`).
+        abstain: True when `abstain_threshold` was provided and triggered.
+        abstain_reason: human-readable explanation when `abstain` is True.
     """
 
     index: int
@@ -80,6 +100,9 @@ class VerifierResult:
     scores: list[float] = field(repr=False)
     n_comparisons: int = 0
     criteria: list[str] = field(default_factory=list)
+    uncertainty: Optional[dict[str, Any]] = field(default=None, repr=False)
+    abstain: bool = False
+    abstain_reason: Optional[str] = None
 
     @property
     def ranking(self) -> list[int]:
@@ -129,6 +152,8 @@ def select(
     progress: Optional[bool] = None,
     on_error: str = "tie",
     client: Any = None,
+    calibrator: Any = None,
+    abstain_threshold: Optional[float] = None,
 ) -> VerifierResult:
     """Select the best of N agent trajectories for a single task.
 
@@ -164,6 +189,13 @@ def select(
             one is built from the environment (``OPENAI_BASE_URL``, then
             ``DEEPSEEK_API_KEY``, then ``VERTEX_API_KEY``). The backend must
             expose token-level logprobs.
+        calibrator: optional post-hoc calibrator (e.g. `TemperatureScaler`,
+            `PlattCalibrator`, `IsotonicCalibrator`, or any callable
+            ``float -> float``) applied to fine-grained rewards before
+            tournament aggregation.
+        abstain_threshold: optional threshold in [0, 1] on the composite
+            uncertainty score; when exceeded, ``result.abstain`` is ``True``
+            with an explanatory ``result.abstain_reason``.
 
     Returns:
         A `VerifierResult` whose ``.index`` / ``.best`` is the chosen
@@ -183,7 +215,13 @@ def select(
     if n == 0:
         raise ValueError("need at least one candidate")
     if n == 1:
-        return VerifierResult(0, candidates[0], [1.0], 0, criteria_ids)
+        return VerifierResult(
+            0, candidates[0], [1.0], 0, criteria_ids,
+            uncertainty={"uncertainty": 0.0, "entropy": None,
+                         "repeat_std": None, "margin": None},
+            abstain=False,
+            abstain_reason=None,
+        )
 
     if cache:
         cache_dir = os.path.dirname(os.path.abspath(cache))
@@ -200,14 +238,27 @@ def select(
         lazy._client = client
 
     def directed_for(scores):
-        return lambda a, b: directed_reward(
-            scores, task, a, b, criteria_ids, n_evaluations)
+        def _directed(a, b):
+            ra, rb = directed_reward(
+                scores, task, a, b, criteria_ids, n_evaluations)
+            if calibrator is not None:
+                ra = apply_calibrator(calibrator, ra)
+                rb = apply_calibrator(calibrator, rb)
+            return ra, rb
+        return _directed
+
+    scoring_meta: Optional[dict[str, Any]] = (
+        {"entropies": []} if abstain_threshold is not None else None
+    )
 
     def score_pairs(pairs):
+        kwargs: dict[str, Any] = dict(
+            model=model, progress=show_progress, on_error=on_error)
+        if scoring_meta is not None:
+            kwargs["metadata"] = scoring_meta
         return score_directed_pairs(
             lazy, tasks, {task: pairs}, crits, note, n_evaluations,
-            max_workers, cache, model=model, progress=show_progress,
-            on_error=on_error)
+            max_workers, cache, **kwargs)
 
     # Phase A: ring pass (slot bias cancels around the cycle).
     rng = random.Random(seed)
@@ -221,14 +272,64 @@ def select(
     pr_pairs = ppt.pivot_round_pairs(n, pivot_set)
 
     # Phase B: score the pivot rounds, then aggregate everything.
-    score = directed_for(score_pairs(pr_pairs))
+    raw_scores = score_pairs(pr_pairs)
+    score = directed_for(raw_scores)
     w, c = [0.0] * n, [0] * n
     ppt.accumulate(ring, score, w, c)
     ppt.accumulate(pr_pairs, score, w, c)
     best = max(range(n), key=lambda i: (w[i] / c[i] if c[i] else 0.0, -i))
     mean_pref = [w[i] / c[i] if c[i] else 0.0 for i in range(n)]
-    return VerifierResult(best, candidates[best], mean_pref,
-                          len(ring) + len(pr_pairs), criteria_ids)
+
+    all_pairs = list(ring) + list(pr_pairs)
+    best_rep_scores: list[float] = []
+    for rep in range(n_evaluations):
+        vals = []
+        for a, b in all_pairs:
+            if a != best and b != best:
+                continue
+            for cid in criteria_ids:
+                entry = raw_scores.get(cache_key(cid, task, a, b, rep))
+                if entry is not None:
+                    vals.append(entry["score_A"] if a == best else entry["score_B"])
+        if vals:
+            best_rep_scores.append(sum(vals) / len(vals))
+
+    unc = score_uncertainty(
+        per_rep_scores=best_rep_scores or None,
+        scores=mean_pref,
+        margin_scale=0.25,
+    )
+    if scoring_meta and scoring_meta.get("entropies"):
+        ents = scoring_meta["entropies"]
+        mean_ent = float(sum(ents) / len(ents))
+        unc["entropy"] = mean_ent
+        parts = [mean_ent]
+        if unc["repeat_std"] is not None and len(best_rep_scores) >= 2:
+            parts.append(min(1.0, 2.0 * unc["repeat_std"]))
+        if unc["margin"] is not None:
+            parts.append(1.0 - min(1.0, max(0.0, unc["margin"] / 0.25)))
+        unc["uncertainty"] = _noisy_or(parts)
+
+    abstain = False
+    abstain_reason: Optional[str] = None
+    if abstain_threshold is not None and unc["uncertainty"] >= abstain_threshold:
+        abstain = True
+        abstain_reason = (
+            f"uncertainty {unc['uncertainty']:.3f} >= abstain_threshold "
+            f"{abstain_threshold:.3f} (margin={unc['margin']}, "
+            f"entropy={unc['entropy']}, repeat_std={unc['repeat_std']})"
+        )
+
+    return VerifierResult(
+        best,
+        candidates[best],
+        mean_pref,
+        len(ring) + len(pr_pairs),
+        criteria_ids,
+        uncertainty=unc,
+        abstain=abstain,
+        abstain_reason=abstain_reason,
+    )
 
 
 def compare(

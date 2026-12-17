@@ -753,10 +753,13 @@ def build_prompt(problem, trace_a, trace_b, criterion, ground_truth_note,
     )
 
 
-def score_pair_criterion(client, problem, trace_a, trace_b, criterion,
-                         ground_truth_note, model=DEFAULT_MODEL, images=None):
-    """Score (A, B) for a single criterion, returning fine-grained rewards
-    (R_A, R_B) in [0, 1]. `images` is attached as task context."""
+def _score_pair_criterion_details(client, problem, trace_a, trace_b, criterion,
+                                  ground_truth_note, model=DEFAULT_MODEL,
+                                  images=None):
+    """Score (A, B) for a single criterion and also return normalized score-token
+    Shannon entropies (ent_a, ent_b) when logprobs are available."""
+    from llm_verifier.calibration import normalized_shannon_entropy
+
     imgs = as_image_list(images)
     prompt = build_prompt(
         problem, trace_a, trace_b, criterion, ground_truth_note,
@@ -765,6 +768,20 @@ def score_pair_criterion(client, problem, trace_a, trace_b, criterion,
                                                     images=imgs)
     ra = extract_score(text, tokens, position_logprobs, "<score_A>")
     rb = extract_score(text, tokens, position_logprobs, "<score_B>")
+    lp_a = _find_tag_logprobs(tokens, position_logprobs, "<score_A>")
+    lp_b = _find_tag_logprobs(tokens, position_logprobs, "<score_B>")
+    ent_a = normalized_shannon_entropy(lp_a, granularity=GRANULARITY)
+    ent_b = normalized_shannon_entropy(lp_b, granularity=GRANULARITY)
+    return ra, rb, ent_a, ent_b
+
+
+def score_pair_criterion(client, problem, trace_a, trace_b, criterion,
+                         ground_truth_note, model=DEFAULT_MODEL, images=None):
+    """Score (A, B) for a single criterion, returning fine-grained rewards
+    (R_A, R_B) in [0, 1]. `images` is attached as task context."""
+    ra, rb, _, _ = _score_pair_criterion_details(
+        client, problem, trace_a, trace_b, criterion,
+        ground_truth_note, model=model, images=images)
     return ra, rb
 
 
@@ -816,7 +833,8 @@ class LazyClient:
 
 def score_directed_pairs(lazy_client, tasks, needed_pairs, criteria,
                          ground_truth_note, n_reps, max_workers, cache_file,
-                         model=DEFAULT_MODEL, progress=True, on_error="tie"):
+                         model=DEFAULT_MODEL, progress=True, on_error="tie",
+                         metadata=None):
     """Score every (criterion, rep) for the requested directed (task, a, b)
     pairs and merge into the cache on disk.
 
@@ -901,9 +919,11 @@ def score_directed_pairs(lazy_client, tasks, needed_pairs, criteria,
         nonlocal errors, done
         if not phase_jobs:
             return
+        scorer_fn = (_score_pair_criterion_details
+                     if metadata is not None else score_pair_criterion)
         with ThreadPoolExecutor(max_workers=max_workers) as executor:
             futures = {
-                executor.submit(score_pair_criterion, client, prob, ta, tb,
+                executor.submit(scorer_fn, client, prob, ta, tb,
                                 crit, ground_truth_note, model, images):
                     (key, swap)
                 for key, prob, ta, tb, crit, images, swap, _ in phase_jobs
@@ -911,7 +931,15 @@ def score_directed_pairs(lazy_client, tasks, needed_pairs, criteria,
             for future in as_completed(futures):
                 key, swap = futures[future]
                 try:
-                    ra, rb = future.result()
+                    res = future.result()
+                    if metadata is not None:
+                        ra, rb, ent_a, ent_b = res
+                        ents = metadata.setdefault("entropies", [])
+                        for ent in (ent_a, ent_b):
+                            if ent is not None:
+                                ents.append(ent)
+                    else:
+                        ra, rb = res
                     if swap:  # scores back in candidate order
                         ra, rb = rb, ra
                     entry = {"score_A": ra, "score_B": rb}

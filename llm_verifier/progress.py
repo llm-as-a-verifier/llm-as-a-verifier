@@ -24,6 +24,13 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from typing import Any, List, Optional, Sequence, Tuple
 
+from llm_verifier.calibration import (
+    _noisy_or,
+    apply_calibrator,
+    extract_progress_tag_logprobs,
+    normalized_shannon_entropy,
+    score_uncertainty,
+)
 from llm_verifier.fine_grained_reward import (
     DEFAULT_MODEL,
     as_image_list,
@@ -54,11 +61,19 @@ class ProgressResult:
         per_rep_scores: the raw per-repeat curves (n_evaluations x
             len(steps)); entries are None where a repeat produced no
             readable score for that checkpoint.
+        uncertainty: optional uncertainty breakdown dict from
+            `score_uncertainty` (`uncertainty`, `entropy`, `repeat_std`,
+            `margin`).
+        abstain: True when `abstain_threshold` was provided and triggered.
+        abstain_reason: human-readable explanation when `abstain` is True.
     """
 
     steps: List[int]
     scores: List[float]
     per_rep_scores: List[List[Optional[float]]] = field(repr=False)
+    uncertainty: Optional[dict[str, Any]] = field(default=None, repr=False)
+    abstain: bool = False
+    abstain_reason: Optional[str] = None
 
     @property
     def final(self) -> float:
@@ -233,6 +248,32 @@ def extract_progress_scores(text, tokens, position_logprobs,
     return scores
 
 
+def _compute_progress_uncertainty(
+    entropies: Sequence[Optional[float]],
+    per_rep_scores: Sequence[Any],
+    fallback_score: float,
+) -> dict[str, Any]:
+    """Build a `score_uncertainty` dict from progress-tag entropies and repeat
+    scores, preserving mean token entropy across repeats when present."""
+    valid_ents = [float(e) for e in entropies if e is not None]
+    unc = score_uncertainty(
+        per_rep_scores=per_rep_scores,
+        fallback_score=fallback_score,
+    )
+    if valid_ents:
+        mean_ent = float(sum(valid_ents) / len(valid_ents))
+        unc["entropy"] = mean_ent
+        parts = [mean_ent]
+        # Only count repeat_std when >= 2 repeats produced valid scores.
+        col = ([row[-1] for row in per_rep_scores if row]
+               if per_rep_scores and isinstance(per_rep_scores[0], (list, tuple))
+               else list(per_rep_scores))
+        if unc["repeat_std"] is not None and sum(1 for v in col if v is not None) >= 2:
+            parts.append(min(1.0, 2.0 * unc["repeat_std"]))
+        unc["uncertainty"] = _noisy_or(parts)
+    return unc
+
+
 def track(
     problem: str,
     steps: Sequence[str],
@@ -243,6 +284,8 @@ def track(
     max_workers: Optional[int] = None,
     model: str = DEFAULT_MODEL,
     client: Any = None,
+    calibrator: Any = None,
+    abstain_threshold: Optional[float] = None,
 ) -> ProgressResult:
     """Score an agent trajectory's progress after each step.
 
@@ -295,20 +338,52 @@ def track(
     def one_rep(_):
         text, tokens, position_logprobs = call_verifier(client, prompt, model,
                                                         images=imgs)
-        return extract_progress_scores(text, tokens, position_logprobs, n)
+        rep_scores = extract_progress_scores(text, tokens, position_logprobs, n)
+        rep_ents = [
+            normalized_shannon_entropy(
+                extract_progress_tag_logprobs(tokens, position_logprobs, i),
+                granularity=GRANULARITY,
+            )
+            for i in range(1, n + 1)
+        ]
+        return rep_scores, rep_ents
 
     if n_evaluations == 1:
-        per_rep = [one_rep(0)]
+        rep_outputs = [one_rep(0)]
     else:
         with ThreadPoolExecutor(
                 max_workers=min(max_workers, n_evaluations)) as executor:
-            per_rep = list(executor.map(one_rep, range(n_evaluations)))
+            rep_outputs = list(executor.map(one_rep, range(n_evaluations)))
+
+    per_rep = [r[0] for r in rep_outputs]
+    all_ents = [e for r in rep_outputs for e in r[1]]
 
     scores = []
     for i in range(n):
         vals = [v for rep in per_rep if (v := rep[i]) is not None]
-        scores.append(sum(vals) / len(vals) if vals else 0.5)
-    return ProgressResult(list(checkpoint_steps), scores, per_rep)
+        raw = sum(vals) / len(vals) if vals else 0.5
+        if calibrator is not None:
+            raw = apply_calibrator(calibrator, raw)
+        scores.append(raw)
+
+    unc = _compute_progress_uncertainty(all_ents, per_rep, scores[-1])
+    abstain = False
+    abstain_reason: Optional[str] = None
+    if abstain_threshold is not None and unc["uncertainty"] >= abstain_threshold:
+        abstain = True
+        abstain_reason = (
+            f"uncertainty {unc['uncertainty']:.3f} >= abstain_threshold "
+            f"{abstain_threshold:.3f} (entropy={unc['entropy']}, "
+            f"repeat_std={unc['repeat_std']})"
+        )
+    return ProgressResult(
+        list(checkpoint_steps),
+        scores,
+        per_rep,
+        uncertainty=unc,
+        abstain=abstain,
+        abstain_reason=abstain_reason,
+    )
 
 
 class ProgressTracker:
@@ -340,6 +415,8 @@ class ProgressTracker:
         max_workers: Optional[int] = None,
         model: str = DEFAULT_MODEL,
         client: Any = None,
+        calibrator: Any = None,
+        abstain_threshold: Optional[float] = None,
     ) -> None:
         if n_evaluations < 1:
             raise ValueError("n_evaluations must be >= 1")
@@ -349,10 +426,16 @@ class ProgressTracker:
                             else default_max_workers())
         self.model = model
         self.client = client if client is not None else create_client()
+        self.calibrator = calibrator
+        self.abstain_threshold = abstain_threshold
         self.steps: List[int] = []
         self.scores: List[float] = []
         self._step_texts: List[str] = []
         self._per_step_reps: List[List[Optional[float]]] = []
+        self._per_step_entropies: List[List[Optional[float]]] = []
+        self.uncertainty: Optional[dict[str, Any]] = None
+        self.abstain: bool = False
+        self.abstain_reason: Optional[str] = None
         # Task-context images plus any per-step images fed via `update`,
         # attached to every scoring call in order.
         self._images: List[Any] = as_image_list(images)
@@ -381,22 +464,47 @@ class ProgressTracker:
         def one_rep(_):
             text, tokens, lps = call_verifier(self.client, prompt, self.model,
                                               images=self._images)
-            return extract_progress_scores(text, tokens, lps, 1)[0]
+            val = extract_progress_scores(text, tokens, lps, 1)[0]
+            ent = normalized_shannon_entropy(
+                extract_progress_tag_logprobs(tokens, lps, 1),
+                granularity=GRANULARITY,
+            )
+            return val, ent
 
         if self.n_evaluations == 1:
-            reps = [one_rep(0)]
+            rep_outputs = [one_rep(0)]
         else:
             with ThreadPoolExecutor(
                     max_workers=min(self.max_workers,
                                     self.n_evaluations)) as executor:
-                reps = list(executor.map(one_rep,
-                                         range(self.n_evaluations)))
+                rep_outputs = list(executor.map(one_rep,
+                                                range(self.n_evaluations)))
 
+        reps = [r[0] for r in rep_outputs]
+        ents = [r[1] for r in rep_outputs]
         vals = [v for v in reps if v is not None]
         score = sum(vals) / len(vals) if vals else 0.5
+        if self.calibrator is not None:
+            score = apply_calibrator(self.calibrator, score)
+
         self.steps.append(k)
         self.scores.append(score)
         self._per_step_reps.append(reps)
+        self._per_step_entropies.append(ents)
+
+        unc = _compute_progress_uncertainty(ents, reps, score)
+        self.uncertainty = unc
+        if (self.abstain_threshold is not None
+                and unc["uncertainty"] >= self.abstain_threshold):
+            self.abstain = True
+            self.abstain_reason = (
+                f"step {k}: uncertainty {unc['uncertainty']:.3f} >= "
+                f"abstain_threshold {self.abstain_threshold:.3f} "
+                f"(entropy={unc['entropy']}, repeat_std={unc['repeat_std']})"
+            )
+        else:
+            self.abstain = False
+            self.abstain_reason = None
         return score
 
     def result(self) -> ProgressResult:
@@ -407,4 +515,11 @@ class ProgressTracker:
         per_rep = [[self._per_step_reps[i][r]
                     for i in range(len(self.steps))]
                    for r in range(self.n_evaluations)]
-        return ProgressResult(list(self.steps), list(self.scores), per_rep)
+        return ProgressResult(
+            list(self.steps),
+            list(self.scores),
+            per_rep,
+            uncertainty=self.uncertainty,
+            abstain=self.abstain,
+            abstain_reason=self.abstain_reason,
+        )
