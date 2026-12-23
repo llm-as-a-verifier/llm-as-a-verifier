@@ -770,28 +770,21 @@ def call_gemini(client, prompt, model=DEFAULT_MODEL, top_logprobs=20,
 def _find_tag_logprobs(tokens, position_logprobs, tag):
     if not tokens or not position_logprobs:
         return None
-    # Some tokenizers fuse the closing '>' with the score letter ('>A'), so
-    # try the exact tag first, then the tag without its trailing '>'. Take
-    # the LAST match: the verdict is the score block at the end of the reply,
-    # not the model quoting the format mid-analysis.
-    for suffix in (tag, tag[:-1]):
-        found = None
-        text_so_far = ""
-        for i, tok in enumerate(tokens):
-            text_so_far += tok
-            # An empty or whitespace-only token (a reasoning parser swallowed
-            # the letter, or the constrained sample landed on a bare space, a
-            # legal prefix of " A") leaves the stripped text unchanged, so the
-            # tag would match a SECOND time and shadow the distribution captured
-            # at the previous position (#5, #10).
-            if not tok.strip():
-                continue
-            if text_so_far.rstrip().endswith(suffix):
-                if i + 1 < len(position_logprobs):
-                    found = position_logprobs[i + 1]
-        if found is not None:
-            return found
-    return None
+    # The last tag wins even when its '>' shares the score token (e.g. '>A').
+    prefix = tag[:-1]
+    found = None
+    text_so_far = ""
+    for i in range(1, min(len(tokens), len(position_logprobs))):
+        tok = tokens[i - 1]
+        text_so_far += tok
+        # Whitespace-only samples must not shadow the recorded position (#5, #10).
+        if not tok.strip():
+            continue
+        if text_so_far.rstrip().endswith(tag) or (
+            text_so_far.endswith(prefix) and tokens[i].startswith(">")
+        ):
+            found = position_logprobs[i]
+    return found
 
 
 def score_distribution(tokens, position_logprobs, tag):
