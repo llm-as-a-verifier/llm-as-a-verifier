@@ -148,25 +148,23 @@ DEEPSEEK_EFFORT=high python scripts/run_tb4.0_bo5.py     # best-of-5
 
 ## Painting: Can Inkling-2-Mini verify its own paintings?
 
-Candidates can be images too. An RL-trained Inkling-2-Mini paints each of 5
-Christmas prompts 10 times, and the **base Inkling-2-Mini** on
-[Tinker](https://tinker-docs.thinkingmachines.ai) picks the best one, using
-the criteria in `criteria/painting.md`. The pick is scored with held-out
-grades from GPT-6.3 Astra:
+Can a model verify its own paintings? On 5 Christmas prompts we generate 10
+watercolor paintings per prompt with an RL-trained Inkling-2-Mini and use the
+**base Inkling-2-Mini** on [Tinker](https://tinker-docs.thinkingmachines.ai)
+as the verifier. Scores are held-out grades from GPT-6.3 Astra; Claude Opus
+5.6 paints each prompt once as a reference:
 
-| Average of 10 | LLM-as-a-Verifier | Oracle |
-|---|---|---|
-| 0.839 | **0.889** | 0.896 |
+| Config | Average of 10 | LLM-as-a-Verifier | Oracle | Claude Opus 5.6 |
+|---|---|---|---|---|
+| Best-of-10 | 0.839 | **0.889** | 0.896 | 0.926 |
 
-Set `TINKER_API_KEY` in `.env`, then:
+The paintings ship in `data/painting/`; scoring only needs `TINKER_API_KEY`
+in `.env`:
 
 ```bash
 python scripts/run_painting_bo10.py                      # best-of-10
 python -m pytest tests/test_tinker.py                    # Tinker logprob extraction
 ```
-
-Any Tinker model can be the verifier:
-`llm_verifier.select(..., client=create_tinker_client(model=...))`.
 
 ---
 
