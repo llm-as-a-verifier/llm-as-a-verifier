@@ -154,7 +154,7 @@ watercolor paintings per prompt with an RL-trained Inkling-2-Mini and use the
 as the verifier. Scores are held-out grades from GPT-6.3 Astra; Claude Opus
 5.6 paints each prompt once as a reference:
 
-| Config | Average of 10 | LLM-as-a-Verifier | Oracle | Claude Opus 5.6 |
+| Config | Pass@1 | LLM-as-a-Verifier | Oracle | Claude Opus 5.6 |
 |---|---|---|---|---|
 | Best-of-10 | 0.839 | **0.889** | 0.896 | 0.926 |
 
