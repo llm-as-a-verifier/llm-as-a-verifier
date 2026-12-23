@@ -148,7 +148,7 @@ DEEPSEEK_EFFORT=high python scripts/run_tb4.0_bo5.py     # best-of-5
 
 ## Painting: Can Inkling-2-Mini verify its own paintings?
 
-Can a model verify its own paintings? On 5 Christmas prompts we generate 10
+Can a model verify its own paintings? On 5 painting prompts we generate 10
 watercolor paintings per prompt with an RL-trained Inkling-2-Mini and use the
 **base Inkling-2-Mini** on [Tinker](https://tinker-docs.thinkingmachines.ai)
 as the verifier. Scores are held-out grades from GPT-6.3 Astra; Claude Opus
