@@ -154,8 +154,9 @@ def select(
         max_workers: concurrency for verifier calls (default: 500 on
             DeepSeek, 2000 on Tinker, 50 otherwise).
         model: verifier model name (default ``gemini-2.5-flash``).
-        cache: optional JSON score-cache path; re-runs only score
-            comparisons not seen before.
+        cache: optional JSON score-cache path. Persistent reuse requires an
+            identifiable OpenAI-compatible endpoint; other clients retain
+            scores only within this selection.
         progress: show a progress bar. Default (``None``): only when stderr
             is a TTY.
         on_error: ``"tie"`` scores a failed verifier call 0.5/0.5 for this
@@ -171,8 +172,8 @@ def select(
         trajectory and ``.ranking`` orders all trajectories best-first.
 
     Raises:
-        MissingAPIKeyError: no credentials and no `client` given (only when
-            uncached comparisons actually need scoring).
+        MissingAPIKeyError: no credentials and no `client` given when
+            scoring or identifying the backend for cached comparisons.
     """
     note, crits = _resolve_criteria(criteria, ground_truth_note)
     criteria_ids = [c["id"] for c in crits]
