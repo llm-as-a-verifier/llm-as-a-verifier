@@ -371,16 +371,17 @@ class ProgressTracker:
                 f"[Image {len(self._images) + j + 1} attached]"
                 for j in range(len(step_imgs)))
             step = f"{step}\n{markers}"
-            self._images.extend(step_imgs)
-        self._step_texts.append(step)
-        k = len(self._step_texts)
+        # Keep the trajectory unchanged if a verifier call fails.
+        step_texts = self._step_texts + [step]
+        all_images = self._images + step_imgs
+        k = len(step_texts)
         prompt = build_progress_prompt(
-            self.problem, format_steps(self._step_texts), k, [k],
-            n_images=len(self._images))
+            self.problem, format_steps(step_texts), k, [k],
+            n_images=len(all_images))
 
         def one_rep(_):
             text, tokens, lps = call_verifier(self.client, prompt, self.model,
-                                              images=self._images)
+                                              images=all_images)
             return extract_progress_scores(text, tokens, lps, 1)[0]
 
         if self.n_evaluations == 1:
@@ -394,6 +395,8 @@ class ProgressTracker:
 
         vals = [v for v in reps if v is not None]
         score = sum(vals) / len(vals) if vals else 0.5
+        self._step_texts = step_texts
+        self._images = all_images
         self.steps.append(k)
         self.scores.append(score)
         self._per_step_reps.append(reps)
