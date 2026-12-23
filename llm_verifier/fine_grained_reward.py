@@ -10,8 +10,8 @@ score tokens and take the expectation:
 with C criteria, K repeated verifications, and G score tokens (granularity);
 phi maps each score token to its scalar value.
 
-Provides the granularity-20 scale, the verifier clients (DeepSeek / Gemini /
-any OpenAI-compatible server with logprobs), the score expectation
+Provides the granularity-20 scale, the verifier clients (DeepSeek / Tinker /
+Gemini / any OpenAI-compatible server with logprobs), the score expectation
 `extract_score`, the pairwise prompt, and a cached batch scorer.
 """
 
@@ -27,8 +27,22 @@ DEFAULT_MODEL = "gemini-2.5-flash"
 # DeepSeek's rolling alias endpoint: currently serves DeepSeek V4.1 Flash.
 DEEPSEEK_MODEL = "deepseek-flash"
 
+# Tinker's OpenAI-compatible endpoint (https://tinker-docs.thinkingmachines.ai).
+# It returns token-level logprobs for the whole completion, so the score-tag
+# distribution is read from the tags the model samples itself.
+TINKER_BASE_URL = (
+    "https://tinker.thinkingmachines.dev/services/tinker-prod/oai/api/v1")
+TINKER_MODEL = "thinkingmachines/Inkling-2-Mini"
+
 DEFAULT_MAX_WORKERS = 50
 DEEPSEEK_MAX_WORKERS = 500
+TINKER_MAX_WORKERS = 2000
+
+# Tinker reasoning settings: a named effort preset ("none" / "minimal" /
+# "low" / "medium" / "high" / "xhigh") and an output budget that the
+# reasoning trace shares with the answer.
+TINKER_REASONING_EFFORT = "low"
+TINKER_MAX_TOKENS = 8192
 
 # DeepSeek reasoning settings. The reasoning trace shares the output budget
 # with the answer, so the budget must cover both — too small and the call is
@@ -53,11 +67,21 @@ def deepseek_reasoning_params():
             max_tokens)
 
 
+def tinker_reasoning_params():
+    """(extra_body, max_tokens) for a Tinker call. ``TINKER_EFFORT`` and
+    ``TINKER_MAX_TOKENS`` in the environment override the module defaults."""
+    load_dotenv()
+    effort = os.environ.get("TINKER_EFFORT", TINKER_REASONING_EFFORT)
+    max_tokens = int(os.environ.get("TINKER_MAX_TOKENS", TINKER_MAX_TOKENS))
+    return {"reasoning_effort": effort}, max_tokens
+
+
 class MissingAPIKeyError(RuntimeError):
     """No verifier backend found in the environment.
 
     Set ``OPENAI_BASE_URL`` (OpenAI-compatible server), ``DEEPSEEK_API_KEY``
-    (DeepSeek), or ``VERTEX_API_KEY`` (Gemini via Vertex AI) — in the
+    (DeepSeek), ``TINKER_API_KEY`` (Tinker), or ``VERTEX_API_KEY`` (Gemini
+    via Vertex AI) — in the
     environment or a ``.env`` file — or pass a pre-built ``client=``. The
     backend must expose token-level logprobs.
     """
@@ -144,6 +168,8 @@ def create_openai_client(base_url=None, api_key=None):
     if "api.deepseek.com" in base_url:
         client._llm_verifier_model = DEEPSEEK_MODEL
         client._llm_verifier_deepseek = True
+    elif "tinker.thinkingmachines" in base_url:
+        return create_tinker_client(api_key=api_key, base_url=base_url)
     return client
 
 
@@ -165,26 +191,67 @@ def create_deepseek_client(api_key=None, model=DEEPSEEK_MODEL):
     return client
 
 
+def create_tinker_client(api_key=None, model=None, base_url=None,
+                         max_connections=TINKER_MAX_WORKERS):
+    """Build an ``openai`` client for Tinker's OpenAI-compatible endpoint
+    from ``TINKER_API_KEY``. ``model`` defaults to ``TINKER_MODEL`` in the
+    environment, then `TINKER_MODEL` (base Inkling-2-Mini); a fine-tuned
+    sampler is addressed by its ``tinker://`` path. The client is tagged so
+    scoring takes the Tinker call path (`call_tinker`)."""
+    import httpx
+    from openai import DefaultHttpxClient, OpenAI
+    load_dotenv()
+    key = (api_key or os.environ.get("TINKER_API_KEY")
+           or os.environ.get("OPENAI_API_KEY"))
+    if not key:
+        raise MissingAPIKeyError(
+            "set TINKER_API_KEY in .env or environment to use a Tinker "
+            "model as the verifier")
+    client = OpenAI(
+        api_key=key,
+        base_url=(base_url or os.environ.get("TINKER_BASE_URL")
+                  or TINKER_BASE_URL),
+        max_retries=5,
+        # A call normally returns in under a minute, also with thousands in
+        # flight. Now and then one hangs with no reply; time it out and
+        # re-send it instead of holding up a whole scoring phase.
+        timeout=float(os.environ.get("TINKER_TIMEOUT", 300)),
+        # The default pool (1000 connections) would throttle a wide fan-out.
+        http_client=DefaultHttpxClient(limits=httpx.Limits(
+            max_connections=max_connections,
+            max_keepalive_connections=max_connections)),
+    )
+    client._llm_verifier_model = (model or os.environ.get("TINKER_MODEL")
+                                  or TINKER_MODEL)
+    client._llm_verifier_tinker = True
+    return client
+
+
 def create_client():
     """Build a verifier client from the environment: ``OPENAI_BASE_URL``,
-    then ``DEEPSEEK_API_KEY``, then ``VERTEX_API_KEY``. Raises
-    `MissingAPIKeyError` when none is configured."""
+    then ``DEEPSEEK_API_KEY``, then ``TINKER_API_KEY``, then
+    ``VERTEX_API_KEY``. Raises `MissingAPIKeyError` when none is configured."""
     load_dotenv()
     if os.environ.get("OPENAI_BASE_URL"):
         return create_openai_client()
     if os.environ.get("DEEPSEEK_API_KEY"):
         return create_deepseek_client()
+    if os.environ.get("TINKER_API_KEY"):
+        return create_tinker_client()
     return create_gemini_client()
 
 
 def default_max_workers():
     """Default verifier-call concurrency: 500 on DeepSeek (no concurrency
-    rate limit), 50 otherwise."""
+    rate limit), 2000 on Tinker, 50 otherwise."""
     load_dotenv()
     base_url = os.environ.get("OPENAI_BASE_URL", "")
     if "api.deepseek.com" in base_url or (
             not base_url and os.environ.get("DEEPSEEK_API_KEY")):
         return DEEPSEEK_MAX_WORKERS
+    if "tinker.thinkingmachines" in base_url or (
+            not base_url and os.environ.get("TINKER_API_KEY")):
+        return TINKER_MAX_WORKERS
     return DEFAULT_MAX_WORKERS
 
 
@@ -578,13 +645,75 @@ def call_deepseek(client, prompt, model=DEFAULT_MODEL, top_logprobs=20,
     return text, tokens, position_logprobs
 
 
+def call_tinker(client, prompt, model=DEFAULT_MODEL, top_logprobs=20,
+                images=None):
+    """Call a Tinker model through its OpenAI-compatible endpoint with
+    token-level logprobs.
+
+    Tinker returns the logprobs of every sampled token — the reasoning trace
+    and then the answer — so the score-tag distribution is read at the tags
+    the model writes itself (there is no assistant prefill). `extract_score`
+    takes the LAST occurrence of each tag, which is the verdict, not a
+    mention of the format inside the reasoning. A call that returns no
+    logprobs (reasoning used up the output budget, or the model stopped
+    without an answer) raises rather than silently scoring a 0.5/0.5 tie.
+    Returns (text, tokens, position_logprobs) in the `call_gemini` shape.
+    """
+    content = prompt
+    imgs = as_image_list(images)
+    if imgs:
+        content = [{"type": "text", "text": prompt}]
+        for img in imgs:
+            data, mime = load_image(img)
+            b64 = base64.b64encode(data).decode("ascii")
+            content.append({"type": "image_url",
+                            "image_url": {"url": f"data:{mime};base64,{b64}"}})
+    extra_body, max_tokens = tinker_reasoning_params()
+    response = client.chat.completions.create(
+        model=resolve_model(client, model),
+        messages=[{"role": "user", "content": content}],
+        max_tokens=max_tokens,
+        temperature=1.0,
+        logprobs=True,
+        top_logprobs=top_logprobs,
+        extra_body=extra_body,
+    )
+    USAGE.record(response)
+    choice = response.choices[0]
+    text = choice.message.content or ""
+    tokens = None
+    position_logprobs = None
+    if choice.logprobs and choice.logprobs.content:
+        tokens, position_logprobs = [], []
+        for pos in choice.logprobs.content:
+            tokens.append(pos.token)
+            alts = [(alt.token, alt.logprob)
+                    for alt in (pos.top_logprobs or [])]
+            if not alts:
+                alts = [(pos.token, pos.logprob)]
+            position_logprobs.append(alts)
+    if not position_logprobs or choice.finish_reason == "length":
+        if choice.finish_reason == "length":
+            raise RuntimeError(
+                "Tinker reply was cut off before the score tags "
+                f"(finish_reason='length', {max_tokens}-token budget); "
+                "raise TINKER_MAX_TOKENS or lower TINKER_EFFORT")
+        raise RuntimeError(
+            "Tinker returned no token logprobs "
+            f"(finish_reason={choice.finish_reason!r})")
+    return text, tokens, position_logprobs
+
+
 def call_verifier(client, prompt, model=DEFAULT_MODEL, top_logprobs=20,
                   images=None):
-    """Route to the DeepSeek, OpenAI-compatible, or Gemini call based on the
-    client type. Returns (text, tokens, position_logprobs)."""
+    """Route to the DeepSeek, Tinker, OpenAI-compatible, or Gemini call based
+    on the client type. Returns (text, tokens, position_logprobs)."""
     if getattr(client, "_llm_verifier_deepseek", False):
         return call_deepseek(client, prompt, model, top_logprobs,
                              images=images)
+    if getattr(client, "_llm_verifier_tinker", False):
+        return call_tinker(client, prompt, model, top_logprobs,
+                           images=images)
     if _is_openai_client(client):
         return call_openai(client, prompt, model, top_logprobs, images=images)
     return call_gemini(client, prompt, model, top_logprobs, images=images)
@@ -663,6 +792,25 @@ def _find_tag_logprobs(tokens, position_logprobs, tag):
         if found is not None:
             return found
     return None
+
+
+def score_distribution(tokens, position_logprobs, tag):
+    """The verifier's probability distribution over score letters at `tag`,
+    read from token logprobs: ``{letter: probability}`` (upper-case, not
+    renormalized), or ``{}`` when the tag or its logprobs are missing — in
+    which case `extract_score` falls back to the letter written in the text.
+    """
+    valid_tokens = SCALE["valid_tokens"]
+    dist = {}
+    for tok_str, logprob in (_find_tag_logprobs(tokens, position_logprobs,
+                                                tag) or []):
+        tok = tok_str.strip()
+        if tok.startswith(">"):
+            tok = tok[1:].strip()
+        if tok in valid_tokens:
+            dist[tok.upper()] = max(dist.get(tok.upper(), 0.0),
+                                    math.exp(logprob))
+    return dist
 
 
 def extract_score(text, tokens, position_logprobs, tag):
@@ -753,16 +901,38 @@ def build_prompt(problem, trace_a, trace_b, criterion, ground_truth_note,
     )
 
 
+def candidate_image_note(slot, position):
+    """What the verifier is told when a candidate IS an image: which attached
+    image holds the candidate in prompt slot `slot` ("A" / "B")."""
+    return f"Candidate {slot} is attached image {position}."
+
+
 def score_pair_criterion(client, problem, trace_a, trace_b, criterion,
-                         ground_truth_note, model=DEFAULT_MODEL, images=None):
+                         ground_truth_note, model=DEFAULT_MODEL, images=None,
+                         candidate_images=None):
     """Score (A, B) for a single criterion, returning fine-grained rewards
-    (R_A, R_B) in [0, 1]. `images` is attached as task context."""
+    (R_A, R_B) in [0, 1]. `images` is attached as task context.
+
+    `candidate_images` is an optional ``(image_a, image_b)`` pair for
+    candidates that are images themselves (paintings, renders, plots): each
+    one is attached after the task images, in slot order, and its position is
+    stated in that candidate's trajectory text. Either entry may be None."""
     imgs = as_image_list(images)
+    attached = list(imgs)
+    for slot, cand in zip("AB", candidate_images or ()):
+        if cand is None:
+            continue
+        attached.append(cand)
+        note = candidate_image_note(slot, len(attached))
+        if slot == "A":
+            trace_a = f"{trace_a}\n{note}".strip()
+        else:
+            trace_b = f"{trace_b}\n{note}".strip()
     prompt = build_prompt(
         problem, trace_a, trace_b, criterion, ground_truth_note,
         n_images=len(imgs))
     text, tokens, position_logprobs = call_verifier(client, prompt, model,
-                                                    images=imgs)
+                                                    images=attached)
     ra = extract_score(text, tokens, position_logprobs, "<score_A>")
     rb = extract_score(text, tokens, position_logprobs, "<score_B>")
     return ra, rb
@@ -850,15 +1020,20 @@ def score_directed_pairs(lazy_client, tasks, needed_pairs, criteria,
                     if key not in cached:
                         swap = rep % 2 == 1
                         ta, tb = trials[a]["trace"], trials[b]["trace"]
+                        # A candidate that IS an image carries it in "image".
+                        ia, ib = trials[a].get("image"), trials[b].get("image")
                         if swap:
                             ta, tb = tb, ta
+                            ia, ib = ib, ia
+                        cand_images = ((ia, ib) if ia is not None
+                                       or ib is not None else None)
                         # Prompts with the same (task, slot-A, slot-B) share
                         # a prefix.
                         sa, sb = (b, a) if swap else (a, b)
                         prefix = (task_name, sa, sb)
                         jobs.append((key, trials[a]["problem"], ta, tb,
                                      crit, trials[a].get("images"), swap,
-                                     prefix))
+                                     prefix, cand_images))
 
     log = print if progress else (lambda *a, **kw: None)
 
@@ -904,9 +1079,11 @@ def score_directed_pairs(lazy_client, tasks, needed_pairs, criteria,
         with ThreadPoolExecutor(max_workers=max_workers) as executor:
             futures = {
                 executor.submit(score_pair_criterion, client, prob, ta, tb,
-                                crit, ground_truth_note, model, images):
+                                crit, ground_truth_note, model, images,
+                                cand_images):
                     (key, swap)
-                for key, prob, ta, tb, crit, images, swap, _ in phase_jobs
+                for key, prob, ta, tb, crit, images, swap, _, cand_images
+                in phase_jobs
             }
             for future in as_completed(futures):
                 key, swap = futures[future]
