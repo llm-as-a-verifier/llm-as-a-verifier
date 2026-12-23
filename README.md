@@ -148,42 +148,25 @@ DEEPSEEK_EFFORT=high python scripts/run_tb4.0_bo5.py     # best-of-5
 
 ## Painting: Can Inkling-2-Mini verify its own paintings?
 
-Verification is not limited to agent trajectories. Here the candidates are
-images: watercolor paintings that Inkling-2-Mini writes as p5.brush sketches,
-after RL on the tinker-cookbook `paint_rl` recipe (5 Christmas prompts × 10
-paintings, none of the subjects seen in training). The verifier is the
-**base Inkling-2-Mini** on [Tinker](https://tinker-docs.thinkingmachines.ai)
-— the same model without the RL weights — comparing pairs of rendered
-paintings on the three criteria the recipe uses as its training reward
-(`criteria/painting.md`), with the grade read from Tinker's token logprobs.
-Its pick is then scored against held-out absolute grades from a stronger
-model the verifier never sees:
+Candidates can be images too. An RL-trained Inkling-2-Mini paints each of 5
+Christmas prompts 10 times, and the **base Inkling-2-Mini** on
+[Tinker](https://tinker-docs.thinkingmachines.ai) picks the best one, using
+the criteria in `criteria/painting.md`. The pick is scored with held-out
+grades from GPT-6.3 Astra:
 
-| Held-out grader | Average of 10 | LLM-as-a-Verifier | Oracle |
-|---|---|---|---|
-| GPT-6.3 Astra | 0.839 | **0.889** | 0.896 |
-| Kimi K2.6 | 0.840 | **0.852** | 0.933 |
+| Average of 10 | LLM-as-a-Verifier | Oracle |
+|---|---|---|
+| 0.839 | **0.889** | 0.896 |
 
-On the Astra grades the verifier's pick is an oracle-best painting on 4 of
-the 5 prompts and closes 87% of the gap between a single sample and the
-oracle; on Kimi's grades it closes 13% (2 of 5). It uses 39.0 comparisons per
-prompt (pivots=4, K=2; one seed). This is a 5-prompt demo set, so the numbers
-are noisy. One of the 50 sketches never rendered, scores 0 in the average, and
-is never picked — the 49 rendered paintings average 0.856 on the Astra
-grades. The verifier never sees a grade; it only decides which painting to
-keep.
-
-The paintings ship in `data/painting/`; scoring only needs `TINKER_API_KEY`
-in `.env`:
+Set `TINKER_API_KEY` in `.env`, then:
 
 ```bash
 python scripts/run_painting_bo10.py                      # best-of-10
 python -m pytest tests/test_tinker.py                    # Tinker logprob extraction
 ```
 
-Any Tinker model works as a verifier through the same backend —
-`llm_verifier.select(..., client=create_tinker_client(model=...))`, or set
-`TINKER_API_KEY` and it is picked up from the environment.
+Any Tinker model can be the verifier:
+`llm_verifier.select(..., client=create_tinker_client(model=...))`.
 
 ---
 

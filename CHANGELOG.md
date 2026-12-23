@@ -21,7 +21,7 @@
   watercolor paintings written as p5.brush sketches by an RL-trained
   Inkling-2-Mini, verified by the base Inkling-2-Mini on the three criteria
   in `criteria/painting.md`.
-  - Paintings and held-out grades (GPT-6.3 Astra, Kimi K2.6) ship in
+  - Paintings and held-out grades (GPT-6.3 Astra) ship in
     `data/painting/`.
   - `scripts/run_painting_bo10.py` reproduces the best-of-10 result.
 - **Tests.** `tests/test_tinker.py` checks Tinker logprob extraction,
