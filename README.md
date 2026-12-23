@@ -1,7 +1,7 @@
 <!-- markdownlint-disable MD001 MD041 -->
 <p align="center">
   <picture>
-    <img alt="LLM-as-a-Verifier" src="https://raw.githubusercontent.com/llm-as-a-verifier/llm-as-a-verifier/v0.3.0/assets/logo.png" width=78%>
+    <img alt="LLM-as-a-Verifier" src="https://raw.githubusercontent.com/llm-as-a-verifier/llm-as-a-verifier/v0.4.0/assets/logo.png" width=78%>
   </picture>
 </p>
 
@@ -30,15 +30,19 @@ To install the latest from a clone:
 pip install -e .
 ```
 
-**What's new in 0.3.0** (full notes in [CHANGELOG.md](https://github.com/llm-as-a-verifier/llm-as-a-verifier/blob/v0.3.0/CHANGELOG.md)):
+**What's new in 0.4.0** (full notes in [CHANGELOG.md](https://github.com/llm-as-a-verifier/llm-as-a-verifier/blob/v0.4.0/CHANGELOG.md)):
 
-- Terminal-Bench 4.0 benchmark: `deepseek-flash` verifying Claude Code /
-  Opus 5.5 rollouts — [can a weaker model verify outputs from a stronger model?](#terminal-bench-40-can-a-weaker-model-verify-outputs-from-a-stronger-model)
-- LLM-as-a-Verifier V3: task-agnostic Terminal-Bench 4 criteria in `criteria/terminalbench4.md`
-- DeepSeek backend now calls `deepseek-flash` (DeepSeek V4.1 Flash), with
-  `DEEPSEEK_MAX_TOKENS` raised to 65536
-- Reproduction scripts renamed per benchmark: `run_tb2.1_bo{3,5}.py`,
-  `run_tb4.0_bo{3,5}.py`
+- LLM-as-a-Verifier V4: [Tinker](https://tinker-docs.thinkingmachines.ai)
+  verifier backend — set `TINKER_API_KEY`; grades are read from Tinker's
+  token logprobs (`create_tinker_client`, default `thinkingmachines/Inkling-2-Mini`)
+- Image candidates: the things being compared can be images, not only traces
+- Painting benchmark: base Inkling-2-Mini picking among paintings by its own
+  RL-trained version — [can Inkling-2-Mini verify its own paintings?](#painting-can-inkling-2-mini-verify-its-own-paintings)
+- `tests/test_tinker.py`: checks of Tinker logprob extraction
+
+**0.3.0:** Terminal-Bench 4.0 benchmark (`deepseek-flash` verifying Claude Code /
+Opus 5.5 rollouts), task-agnostic criteria in `criteria/terminalbench4.md`,
+`deepseek-flash` backend with `DEEPSEEK_MAX_TOKENS` 65536
 
 **0.2.0:** prefix-cache optimization (~3.4× fewer uncached input tokens),
 Terminal-Bench 2.1 [self-verification benchmark](#self-verification-terminal-bench-21),
@@ -56,7 +60,7 @@ resulting fine-grained feedback can be used for test-time scaling, progress
 tracking, and reinforcement learning.
 
 <p align="center">
-  <img src="https://raw.githubusercontent.com/llm-as-a-verifier/llm-as-a-verifier/v0.3.0/assets/llmoverview.png" alt="LLM-as-a-Verifier overview" width="100%">
+  <img src="https://raw.githubusercontent.com/llm-as-a-verifier/llm-as-a-verifier/v0.4.0/assets/llmoverview.png" alt="LLM-as-a-Verifier overview" width="100%">
 </p>
 
 ---
@@ -139,6 +143,47 @@ Reproduce:
 DEEPSEEK_EFFORT=high python scripts/run_tb4.0_bo3.py     # best-of-3
 DEEPSEEK_EFFORT=high python scripts/run_tb4.0_bo5.py     # best-of-5
 ```
+
+---
+
+## Painting: Can Inkling-2-Mini verify its own paintings?
+
+Verification is not limited to agent trajectories. Here the candidates are
+images: watercolor paintings that Inkling-2-Mini writes as p5.brush sketches,
+after RL on the tinker-cookbook `paint_rl` recipe (5 Christmas prompts × 10
+paintings, none of the subjects seen in training). The verifier is the
+**base Inkling-2-Mini** on [Tinker](https://tinker-docs.thinkingmachines.ai)
+— the same model without the RL weights — comparing pairs of rendered
+paintings on the three criteria the recipe uses as its training reward
+(`criteria/painting.md`), with the grade read from Tinker's token logprobs.
+Its pick is then scored against held-out absolute grades from a stronger
+model the verifier never sees:
+
+| Held-out grader | Average of 10 | LLM-as-a-Verifier | Oracle |
+|---|---|---|---|
+| GPT-6.3 Astra | 0.839 | **0.889** | 0.896 |
+| Kimi K2.6 | 0.840 | **0.852** | 0.933 |
+
+On the Astra grades the verifier's pick is an oracle-best painting on 4 of
+the 5 prompts and closes 87% of the gap between a single sample and the
+oracle; on Kimi's grades it closes 13% (2 of 5). It uses 39.0 comparisons per
+prompt (pivots=4, K=2; one seed). This is a 5-prompt demo set, so the numbers
+are noisy. One of the 50 sketches never rendered, scores 0 in the average, and
+is never picked — the 49 rendered paintings average 0.856 on the Astra
+grades. The verifier never sees a grade; it only decides which painting to
+keep.
+
+The paintings ship in `data/painting/`; scoring only needs `TINKER_API_KEY`
+in `.env`:
+
+```bash
+python scripts/run_painting_bo10.py                      # best-of-10
+python -m pytest tests/test_tinker.py                    # Tinker logprob extraction
+```
+
+Any Tinker model works as a verifier through the same backend —
+`llm_verifier.select(..., client=create_tinker_client(model=...))`, or set
+`TINKER_API_KEY` and it is picked up from the environment.
 
 ---
 
@@ -235,7 +280,7 @@ Use the verifier for your own task in three steps — Claude Code does the rest
 
 1. **Add your data.** Copy your agent trajectories into `data/task_name_trajs/`.
 2. **Update naming.** Replace every `task_name` in
-   [`add_new_benchmark.md`](https://github.com/llm-as-a-verifier/llm-as-a-verifier/blob/v0.3.0/add_new_benchmark.md) with the name of your task.
+   [`add_new_benchmark.md`](https://github.com/llm-as-a-verifier/llm-as-a-verifier/blob/v0.4.0/add_new_benchmark.md) with the name of your task.
 3. **Spin up Claude Code in this repo** (or Codex, or whatever you like — with
    permissions disabled) and paste the contents of `add_new_benchmark.md` to let
    it run.
@@ -252,7 +297,7 @@ python scripts/terminal_bench_progress.py    # scores both runs then plots
 ```
 
 <p align="center">
-  <img src="https://raw.githubusercontent.com/llm-as-a-verifier/llm-as-a-verifier/v0.3.0/assets/progress_pytorch_model_cli.png" alt="Progress curves for two pytorch-model-cli runs" width="100%">
+  <img src="https://raw.githubusercontent.com/llm-as-a-verifier/llm-as-a-verifier/v0.4.0/assets/progress_pytorch_model_cli.png" alt="Progress curves for two pytorch-model-cli runs" width="100%">
 </p>
 
 
@@ -346,13 +391,15 @@ configuration and setup details.
 │   ├── run_tb2.1_bo5.py         #   Terminal-Bench 2.1 best-of-5 self-verification
 │   ├── run_tb4.0_bo3.py         #   Terminal-Bench 4.0 best-of-3 (deepseek verifies Opus 5.5)
 │   ├── run_tb4.0_bo5.py         #   Terminal-Bench 4.0 best-of-5 (deepseek verifies Opus 5.5)
+│   ├── run_painting_bo10.py     #   painting best-of-10 (Inkling-2-Mini self-verification on Tinker)
 │   └── terminal_bench_progress.py  # re-score + plot the progress-tracking example
 ├── criteria/                    # verifier criteria + ground-truth notes
 │   ├── TEMPLATE.md              #   copy this to write your own
 │   ├── terminal_bench.md
 │   ├── terminalbench4.md
 │   ├── swe_bench.md
-│   └── medagentbench.md
+│   ├── medagentbench.md
+│   └── painting.md
 ├── llm_verifier/                # the reusable framework (import llm_verifier)
 │   ├── __init__.py              #   llm_verifier.select(...) / .compare(...)
 │   ├── __main__.py              #   python -m llm_verifier <file.md>: preview criteria
@@ -362,7 +409,8 @@ configuration and setup details.
 │   ├── pivot_tournament.py      #   PPT: O(Nk) selection (Bradley-Terry)
 │   ├── prompts.py               #   load criteria/*.md + normalize criteria args
 │   └── loaders.py               #   per-benchmark trajectory loaders
-└── data/                        # agent trajectories per benchmark
+├── tests/                       # backend tests (Tinker logprob extraction)
+└── data/                        # agent trajectories (and paintings) per benchmark
 ```
 
 Runs write their verifier score caches to `cache/` and result tables to
@@ -396,7 +444,7 @@ This lives in `llm_verifier/fine_grained_reward.py`.
 ### Probabilistic Pivot Tournament
 
 <p align="center">
-  <img src="https://raw.githubusercontent.com/llm-as-a-verifier/llm-as-a-verifier/v0.3.0/assets/pivot_tournament.png" alt="Probabilistic Pivot Tournament" width="100%">
+  <img src="https://raw.githubusercontent.com/llm-as-a-verifier/llm-as-a-verifier/v0.4.0/assets/pivot_tournament.png" alt="Probabilistic Pivot Tournament" width="100%">
 </p>
 
 To pick the best of `N` candidate trajectories, a round-robin tournament scores

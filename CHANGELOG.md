@@ -1,5 +1,32 @@
 # Changelog
 
+## 0.4.0 — 2026-12-23
+
+- **Tinker verifier backend (LLM-as-a-Verifier V4).** Any model served on
+  [Tinker](https://tinker-docs.thinkingmachines.ai) can now be the verifier,
+  through Tinker's OpenAI-compatible endpoint (no new dependency).
+  - Set `TINKER_API_KEY` and it is picked up from the environment (after
+    `OPENAI_BASE_URL` and `DEEPSEEK_API_KEY`), or pass
+    `client=create_tinker_client(model=...)`.
+  - The default model is `thinkingmachines/Inkling-2-Mini`; `TINKER_MODEL`
+    picks another model or a `tinker://` sampler path.
+  - The grade distribution is read from Tinker's token logprobs, as on the
+    other backends. `TINKER_EFFORT` (default `low`) and `TINKER_MAX_TOKENS`
+    (default 8192) set the reasoning effort and output budget.
+  - `TINKER_TIMEOUT` (default 300 s) bounds a single call so a hung request
+    is re-sent. Default concurrency on Tinker is 2000 workers.
+- **Image candidates.** A candidate can itself be an image; pairs of images
+  are compared directly.
+- **Painting benchmark.** New `painting` benchmark: 5 Christmas prompts x 10
+  watercolor paintings written as p5.brush sketches by an RL-trained
+  Inkling-2-Mini, verified by the base Inkling-2-Mini on the three criteria
+  in `criteria/painting.md`.
+  - Paintings and held-out grades (GPT-6.3 Astra, Kimi K2.6) ship in
+    `data/painting/`.
+  - `scripts/run_painting_bo10.py` reproduces the best-of-10 result.
+- **Tests.** `tests/test_tinker.py` checks Tinker logprob extraction,
+  including two live calls that are skipped without `TINKER_API_KEY`.
+
 ## 0.3.0 — 2026-10-08
 
 - **Terminal-Bench 4.0 benchmark.** New `terminal_bench_4.0` benchmark: 330
