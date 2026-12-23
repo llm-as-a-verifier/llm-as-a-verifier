@@ -62,6 +62,20 @@ BENCHMARKS = {
         n_evaluations=2,
         max_workers=2000,
     ),
+    "painting": Benchmark(
+        name="PAINTING  (Inkling-2-Mini + RL, x10, "
+             "verified by base Inkling-2-Mini)",
+        loader="painting",
+        prompts="painting",
+        criteria=["subject", "technique", "composition"],
+        cache="cache/cache_painting_inkling2mini_self.json",
+        results="results/painting_inkling2mini_self.txt",
+        data={"paint_dir": "data/painting/inkling-2-mini_rl",
+              "score": "gpt-6.3-astra", "image_size": 448},
+        n_evaluations=2,
+        pivots=4,
+        max_workers=2000,
+    ),
     "swe_bench": Benchmark(
         name="SWE-BENCH VERIFIED  (mini-swe-agent, x3)",
         loader="swe",
