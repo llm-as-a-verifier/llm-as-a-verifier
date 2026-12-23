@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+- **Weighted criterion decomposition.** `select` and `compare` accept a complete
+  `criterion_weights` mapping, and the new `swe_bench_logic` benchmark provides
+  a fairly weighted L1–L6 ablation for Issue #1 with a separate score cache.
+  Relative-weight aggregation rescales before summation to avoid overflow
+  and underflow with very large or subnormal finite positive weights.
+- **`dev` extra.** `pip install "llm-verifier[dev]"` pulls in pytest, the
+  only dependency the test suite needs.
+
 ## 0.4.0 — 2026-12-23
 
 - **Tinker verifier backend (LLM-as-a-Verifier V4).** Any model served on
