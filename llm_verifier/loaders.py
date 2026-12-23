@@ -6,6 +6,9 @@ Every loader takes the config's `data` block plus the repo root and returns
 
     {"trial_name": str, "reward": 0|1, "problem": str, "trace": str}
 
+A trial may also carry ``"image"`` when the candidate itself is an image (see
+`load_painting`); it is attached to the verifier message next to the trace.
+
 The verifier only ever sees `problem` and `trace`; `reward` is the held-out
 ground truth used to score selection. Register new benchmarks by adding a
 loader here and pointing a config's `loader:` field at its key in LOADERS.
@@ -314,7 +317,67 @@ def load_med(data, root):
     return tasks, len(run_names)
 
 
+# ---------------------------------------------------------------------------
+# Paintings (candidates are images)
+# ---------------------------------------------------------------------------
+
+def _painting_bytes(path, image_size):
+    """PNG bytes of the painting, longest side shrunk to `image_size` (the
+    size the paint_rl reward model was shown). Falls back to the file as-is
+    without Pillow."""
+    try:
+        import io
+
+        from PIL import Image
+    except ImportError:
+        with open(path, "rb") as f:
+            return f.read()
+    with Image.open(path) as im:
+        im = im.convert("RGB")
+        if image_size and max(im.size) > image_size:
+            im.thumbnail((image_size, image_size), Image.LANCZOS)
+        buf = io.BytesIO()
+        im.save(buf, format="PNG")
+        return buf.getvalue()
+
+
+def load_painting(data, root):
+    """Best-of-N paintings per prompt. Each trial carries its rendered
+    painting in ``image`` (the candidate itself) and, as ``reward``, its
+    held-out score in [0, 1] from the reference grader named by
+    ``data["score"]``. Candidates that never rendered have no image to show a
+    verifier: they are left out of the tournament and listed under
+    ``load_painting.failed[task]`` so a report can still count them."""
+    paint_dir = _abs(root, data["paint_dir"])
+    score_key = "score_" + data.get("score", "gpt-6.3-astra")
+    image_size = data.get("image_size", 448)
+    with open(os.path.join(paint_dir, "index.json")) as f:
+        index = json.load(f)
+    tasks, failed = {}, {}
+    for task in index["tasks"]:
+        trials = []
+        failed[task["id"]] = 0
+        for cand in task["candidates"]:
+            if not (cand["rendered"] and cand["image"]):
+                failed[task["id"]] += 1
+                continue
+            trials.append({
+                "trial_name": f"{task['id']}/s{cand['sample']:02d}",
+                "reward": cand[score_key],
+                "scores": {k[len("score_"):]: v for k, v in cand.items()
+                           if k.startswith("score_")},
+                "problem": task["prompt"],
+                "trace": "(a rendered painting)",
+                "image": _painting_bytes(
+                    os.path.join(paint_dir, cand["image"]), image_size),
+            })
+        tasks[task["id"]] = trials
+    load_painting.failed = failed
+    return tasks, index["n_candidates"]
+
+
 LOADERS = {
+    "painting": load_painting,
     "terminal": load_terminal,
     "swe": load_swe,
     "med": load_med,

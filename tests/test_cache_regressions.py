@@ -45,7 +45,8 @@ class CacheRegressionTests(unittest.TestCase):
                                    base_url="https://one.example/v1")
 
         def score_for_client(client, problem, trace_a, trace_b, criterion,
-                             note, model, images=None):
+                             note, model, images=None,
+                             candidate_images=None):
             return ((0.9, 0.1) if fgr.resolve_model(client, model) == "model-a"
                     else (0.1, 0.9))
         with patch.object(fgr, "score_pair_criterion", side_effect=score_for_client) as score:

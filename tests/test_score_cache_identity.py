@@ -29,7 +29,8 @@ def scorer(monkeypatch):
     calls = []
 
     def fake_score_pair_criterion(client, problem, trace_a, trace_b, crit,
-                                  note, model, images=None):
+                                  note, model, images=None,
+                                  candidate_images=None):
         calls.append({"problem": problem, "trace_a": trace_a,
                       "trace_b": trace_b, "crit": crit["id"], "model": model})
         return float(len(trace_a)), float(len(trace_b))
@@ -175,7 +176,7 @@ def test_scoring_uses_the_same_image_snapshot_as_the_fingerprint(
     seen = []
 
     def score(client, problem, trace_a, trace_b, crit, note, model,
-              images=None):
+              images=None, candidate_images=None):
         image.write_bytes(b"replaced after fingerprinting")
         seen.append(fgr.load_image(fgr.as_image_list(images)[0])[0])
         return .8, .2
@@ -184,6 +185,38 @@ def test_scoring_uses_the_same_image_snapshot_as_the_fingerprint(
     _score(tmp_path, tasks)
     assert seen == [b"first image"]
     assert tasks["task"][0]["images"] == image
+
+
+@pytest.mark.parametrize("changed", [0, 1])
+def test_changed_candidate_image_is_scored_again(tmp_path, scorer, changed):
+    tasks = _tasks("compare paintings", ["", ""])
+    tasks["task"][0]["image"] = b"first painting"
+    tasks["task"][1]["image"] = b"second painting"
+    _score(tmp_path, tasks)
+    _score(tmp_path, tasks)
+    assert len(scorer) == 1, "unchanged candidate images must be reused"
+
+    tasks["task"][changed]["image"] = b"another painting"
+    _score(tmp_path, tasks)
+    assert len(scorer) == 2, "a changed candidate image must be scored again"
+
+
+def test_candidate_image_snapshot_is_scored(tmp_path, monkeypatch):
+    image = tmp_path / "painting.png"
+    image.write_bytes(b"first painting")
+    tasks = _tasks("compare paintings", ["", "text answer"])
+    tasks["task"][0]["image"] = image
+    seen = []
+
+    def score(client, problem, trace_a, trace_b, crit, note, model,
+              images=None, candidate_images=None):
+        image.write_bytes(b"replaced after fingerprinting")
+        seen.append(candidate_images)
+        return .8, .2
+
+    monkeypatch.setattr(fgr, "score_pair_criterion", score)
+    _score(tmp_path, tasks)
+    assert seen == [(b"first painting", None)]
 
 
 @pytest.mark.parametrize("use_cache", [False, True])

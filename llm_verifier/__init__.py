@@ -34,7 +34,7 @@ from llm_verifier.fine_grained_reward import (
 from llm_verifier.progress import ProgressResult, ProgressTracker, track
 from llm_verifier.prompts import load_prompts, normalize_criteria
 
-__version__ = "0.3.0"
+__version__ = "0.4.0"
 
 __all__ = [
     "select",
@@ -152,7 +152,7 @@ def select(
         pivots: number of pivots k. Cost grows as O(Nk); k is clamped to N.
         seed: seed for the random ring pass.
         max_workers: concurrency for verifier calls (default: 500 on
-            DeepSeek, 50 otherwise).
+            DeepSeek, 2000 on Tinker, 50 otherwise).
         model: verifier model name (default ``gemini-2.5-flash``).
         cache: optional JSON score-cache path. Persistent reuse requires an
             identifiable OpenAI-compatible endpoint; other clients retain
@@ -163,7 +163,8 @@ def select(
             run (never persisted to the cache); ``"raise"`` re-raises it.
         client: a pre-built ``openai`` or ``google-genai`` client; by default
             one is built from the environment (``OPENAI_BASE_URL``, then
-            ``DEEPSEEK_API_KEY``, then ``VERTEX_API_KEY``). The backend must
+            ``DEEPSEEK_API_KEY``, then ``TINKER_API_KEY``, then
+            ``VERTEX_API_KEY``). The backend must
             expose token-level logprobs.
 
     Returns:
