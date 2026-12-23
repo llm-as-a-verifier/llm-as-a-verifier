@@ -830,10 +830,10 @@ def extract_score(text, tokens, position_logprobs, tag):
                 p = math.exp(logprob)
                 probs[val] = max(probs.get(val, 0.0), p)
 
-    if probs:
+    total_p = sum(probs.values())
+    if total_p > 0:
         unique_vals = sorted(set(valid_tokens.values()))
         min_val, max_val = min(unique_vals), max(unique_vals)
-        total_p = sum(probs.values())
         expected = sum(v * p for v, p in probs.items()) / total_p
         return (expected - min_val) / (max_val - min_val) \
             if max_val > min_val else 0.5
