@@ -151,12 +151,11 @@ DEEPSEEK_EFFORT=high python scripts/run_tb4.0_bo5.py     # best-of-5
 Can a model verify its own paintings? On 5 painting prompts we generate 10
 watercolor paintings per prompt with an RL-trained Inkling-2-Mini and use the
 **base Inkling-2-Mini** on [Tinker](https://tinker-docs.thinkingmachines.ai)
-as the verifier. Scores are held-out grades from GPT-6.3 Astra; the base
-Inkling-2-Mini and Claude Opus 5.6 paint each prompt once as references:
+as the verifier. Scores are held-out grades from GPT-6.3 Astra:
 
-| Config | Base Inkling-2-Mini | Pass@1 | LLM-as-a-Verifier | Oracle | Claude Opus 5.6 |
-|---|---|---|---|---|---|
-| Best-of-10 | 0.719 | 0.839 | **0.889** | 0.896 | 0.926 |
+| Config | Pass@1 | LLM-as-a-Verifier | Oracle |
+|---|---|---|---|
+| Best-of-10 | 0.839 | **0.889** | 0.896 |
 
 The paintings ship in `data/painting/`; scoring only needs `TINKER_API_KEY`
 in `.env`:
