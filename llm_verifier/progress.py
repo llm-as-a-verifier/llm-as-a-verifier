@@ -171,6 +171,8 @@ def _expected_value_from_alts(
     logprob alternatives; None if no scale letter appears."""
     vals_to_lp = {}
     for tok_str, lp in alts:
+        if isinstance(lp, bool) or not isinstance(lp, (int, float)) or not math.isfinite(lp):
+            continue
         # Some BPE tokenizers merge the tag's closing ">" with the answer
         # letter into one token (">B"); strip it so the letter still counts.
         t = (tok_str or "").lstrip().lstrip(">").lstrip()
