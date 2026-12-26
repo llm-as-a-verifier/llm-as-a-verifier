@@ -37,7 +37,13 @@ def ring_cycle(n, rng):
 
 def bradley_terry(ra, rb):
     """p(a beats b) under the Bradley-Terry model on rewards in [0, 1]."""
-    return 1.0 / (1.0 + math.exp(-(ra - rb)))
+    diff = ra - rb
+    if not math.isfinite(diff):
+        raise ValueError("rewards must be finite")
+    if diff >= 0:
+        return 1.0 / (1.0 + math.exp(-diff))
+    exp_d = math.exp(diff)
+    return exp_d / (1.0 + exp_d)
 
 
 def accumulate(pairs, score, w, c):
@@ -53,6 +59,8 @@ def accumulate(pairs, score, w, c):
 
 def select_pivots(w, c, k):
     """Top-k candidates by mean preference w_i / c_i (ties broken by index)."""
+    if k <= 0:
+        return []
     n = len(w)
     k = min(k, n)
     order = sorted(
